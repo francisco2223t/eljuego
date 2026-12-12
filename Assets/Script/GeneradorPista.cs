@@ -6,43 +6,70 @@ public class GeneradorPista : MonoBehaviour
     [SerializeField] private Transform jugador;
     [SerializeField] private Transform tramoInicial;
     [SerializeField] private GameObject prefabTramo;
-    [SerializeField, Min(1f)] private float largoTramo = 50f;
+    [SerializeField, Min(1f)] private float distanciaAdelante = 120f;
+    [SerializeField, Min(1f)] private float distanciaBorrar = 60f;
 
-    private readonly Queue<GameObject> tramosGenerados = new();
-    private Vector3 posicionSiguiente;
+    private struct Tramo
+    {
+        public GameObject objeto;
+        public float finZ;
+    }
+
+    private readonly Queue<Tramo> tramosGenerados = new();
+    private float siguienteZ;
 
     private void Start()
     {
-        if (jugador == null || tramoInicial == null || prefabTramo == null || largoTramo <= 0f)
+        if (jugador == null || tramoInicial == null || prefabTramo == null)
         {
             Debug.LogWarning("Revisa los campos de GeneradorPista en el Inspector.", this);
             enabled = false;
             return;
         }
 
-        posicionSiguiente = tramoInicial.position + Vector3.forward * largoTramo;
+        siguienteZ = Limites(tramoInicial.gameObject).max.z;
     }
 
     private void Update()
     {
-        // Mantiene pista disponible por delante del jugador.
-        while (posicionSiguiente.z - jugador.position.z < largoTramo * 2f)
-        {
-            GameObject tramo = Instantiate(
-                prefabTramo,
-                posicionSiguiente,
-                tramoInicial.rotation
-            );
+        while (siguienteZ - jugador.position.z < distanciaAdelante)
+            CrearTramo();
 
-            tramosGenerados.Enqueue(tramo);
-            posicionSiguiente += Vector3.forward * largoTramo;
-        }
-
-        // Borra las copias que ya quedaron lejos por detrás.
         while (tramosGenerados.Count > 0 &&
-               jugador.position.z - tramosGenerados.Peek().transform.position.z > largoTramo * 2f)
+               jugador.position.z - tramosGenerados.Peek().finZ > distanciaBorrar)
         {
-            Destroy(tramosGenerados.Dequeue());
+            Destroy(tramosGenerados.Dequeue().objeto);
         }
+    }
+
+    private void CrearTramo()
+    {
+        Vector3 pos = new Vector3(tramoInicial.position.x, tramoInicial.position.y, siguienteZ);
+        GameObject t = Instantiate(prefabTramo, pos, tramoInicial.rotation);
+
+        // Alinear el inicio real del tramo con el final del anterior
+        Bounds b = Limites(t);
+        t.transform.position += new Vector3(0f, 0f, siguienteZ - b.min.z);
+
+        b = Limites(t);
+        siguienteZ = b.max.z;
+
+        tramosGenerados.Enqueue(new Tramo { objeto = t, finZ = b.max.z });
+    }
+
+    private Bounds Limites(GameObject go)
+    {
+        var renderers = go.GetComponentsInChildren<Renderer>();
+        if (renderers.Length > 0)
+        {
+            Bounds b = renderers[0].bounds;
+            foreach (var r in renderers) b.Encapsulate(r.bounds);
+            return b;
+        }
+
+        var colliders = go.GetComponentsInChildren<Collider>();
+        Bounds bc = colliders[0].bounds;
+        foreach (var c in colliders) bc.Encapsulate(c.bounds);
+        return bc;
     }
 }

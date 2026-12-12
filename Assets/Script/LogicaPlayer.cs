@@ -1,118 +1,139 @@
-using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
-[RequireComponent(typeof(Rigidbody), typeof(BoxCollider))]
+[RequireComponent(typeof(Rigidbody))]
 public class LogicaPlayer : MonoBehaviour
 {
-    [SerializeField] private float velocidadAvance = 8f;
-    [SerializeField] private float velocidadLateral = 5f;
-    [SerializeField] private GameObject mensajeDerrota;
+    public float forwardSpeed = 8f;
+    public float sideSpeed = 6f;
+    public float jumpForce = 7f;
+    public LayerMask groundMask = ~0;
 
-    [SerializeField] private float velocidadSalto = 5f;
-    [SerializeField] private LayerMask capaSuelo;
-    [SerializeField] private TMP_Text textoDistancia;
+    [Header("Derrota")]
+    public GameObject pantallaPerdiste;      // opcional: si queda vacío, lo busca solo
+    public string tagObstaculo = "Obstaculo";
+    public bool perderPorChoqueFrontal = true;
+    public float alturaMinima = -10f;
 
-    private Rigidbody cuerpo;
-    private BoxCollider colisionador;
-    private bool partidaTerminada;
-    private bool saltoSolicitado;
-    private float zInicial;
+    private Rigidbody rb;
+    private Animator animator;
+    private Collider col;
+    private bool isGrounded;
+    private bool muerto;
 
-    private void Awake()
+    void Awake()
     {
-        cuerpo = GetComponent<Rigidbody>();
-        colisionador = GetComponent<BoxCollider>();
-        zInicial = transform.position.z;
+        rb = GetComponent<Rigidbody>();
+        animator = GetComponent<Animator>();
 
-        if (mensajeDerrota != null)
-            mensajeDerrota.SetActive(false);
+        foreach (var c in GetComponents<Collider>())
+            if (!(c is BoxCollider)) Destroy(c);
+        col = GetComponent<BoxCollider>();
 
-        ActualizarDistancia();
+        animator.applyRootMotion = false;
+        rb.constraints = RigidbodyConstraints.FreezeRotation;
+        rb.collisionDetectionMode = CollisionDetectionMode.Continuous;
+        rb.interpolation = RigidbodyInterpolation.Interpolate;
+
+        if (pantallaPerdiste == null) BuscarPantalla();
+        if (pantallaPerdiste != null) pantallaPerdiste.SetActive(false);
     }
 
-    private void Update()
+    void BuscarPantalla()
     {
-        var teclado = Keyboard.current;
-
-        if (partidaTerminada)
+        var todos = FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        foreach (var t in todos)
         {
-            if (teclado != null && teclado.rKey.wasPressedThisFrame)
-                SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+            if (t.GetComponentInParent<Canvas>(true) != null &&
+                t.name.ToLower().Contains("perd"))
+            {
+                pantallaPerdiste = t.gameObject;
+                return;
+            }
+        }
+    }
 
+    void Update()
+    {
+        var kb = Keyboard.current;
+        if (kb == null) return;
+
+        if (muerto)
+        {
+            if (kb.rKey.wasPressedThisFrame)
+                SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
             return;
         }
 
-        if (teclado != null && teclado.spaceKey.wasPressedThisFrame)
-            saltoSolicitado = true;
-
-        ActualizarDistancia();
-    }
-
-    private void FixedUpdate()
-    {
-        if (partidaTerminada)
-            return;
-
-        float direccion = 0f;
-        var teclado = Keyboard.current;
-
-        if (teclado != null)
+        if (transform.position.y < alturaMinima)
         {
-            if (teclado.leftArrowKey.isPressed)
-                direccion -= 1f;
-
-            if (teclado.rightArrowKey.isPressed)
-                direccion += 1f;
+            Perder();
+            return;
         }
 
-        float velocidadVertical = cuerpo.linearVelocity.y;
+        CheckGround();
 
-        if (saltoSolicitado && velocidadVertical <= 0f && EstaEnSuelo())
-            velocidadVertical = velocidadSalto;
+        float h = 0f;
+        if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) h = -1f;
+        if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) h = 1f;
 
-        saltoSolicitado = false;
+        Vector3 v = rb.linearVelocity;
+        v.x = h * sideSpeed;
+        v.z = forwardSpeed;
 
-        cuerpo.linearVelocity = new Vector3(
-            direccion * velocidadLateral,
-            velocidadVertical,
-            velocidadAvance
-        );
+        if (kb.spaceKey.wasPressedThisFrame && isGrounded)
+            v.y = jumpForce;
+
+        rb.linearVelocity = v;
+
+        SetFloat("Speed", 1f);
+        SetBool("IsGrounded", isGrounded);
     }
 
-    private bool EstaEnSuelo()
+    void CheckGround()
     {
-        Bounds limites = colisionador.bounds;
-
-        return Physics.Raycast(
-            limites.center,
-            Vector3.down,
-            limites.extents.y + 0.08f,
-            capaSuelo,
-            QueryTriggerInteraction.Ignore
-        );
+        Bounds b = col.bounds;
+        Vector3 origin = new Vector3(b.center.x, b.min.y + 0.1f, b.center.z);
+        isGrounded = Physics.Raycast(origin, Vector3.down, 0.25f, groundMask, QueryTriggerInteraction.Ignore);
     }
 
-    private void ActualizarDistancia()
+    void OnCollisionEnter(Collision c)
     {
-        if (textoDistancia == null)
-            return;
+        if (muerto) return;
 
-        float avance = Mathf.Max(0f, transform.position.z - zInicial);
-        textoDistancia.text = $"Distancia: {Mathf.FloorToInt(avance)} m";
+        bool esObstaculo = c.gameObject.tag == tagObstaculo;
+        bool choqueFrontal = perderPorChoqueFrontal && c.GetContact(0).normal.z < -0.5f;
+
+        if (esObstaculo || choqueFrontal)
+        {
+            Debug.Log("Perdiste por chocar con: " + c.gameObject.name);
+            Perder();
+        }
     }
 
-    private void OnCollisionEnter(Collision choque)
+    void Perder()
     {
-        if (partidaTerminada || !choque.gameObject.CompareTag("Obstaculo"))
-            return;
+        muerto = true;
+        rb.linearVelocity = Vector3.zero;
+        SetFloat("Speed", 0f);
+        if (pantallaPerdiste != null) pantallaPerdiste.SetActive(true);
+    }
 
-        partidaTerminada = true;
-        cuerpo.linearVelocity = Vector3.zero;
-        ActualizarDistancia();
+    void SetFloat(string name, float value)
+    {
+        if (HasParam(name)) animator.SetFloat(name, value);
+    }
 
-        if (mensajeDerrota != null)
-            mensajeDerrota.SetActive(true);
+    void SetBool(string name, bool value)
+    {
+        if (HasParam(name)) animator.SetBool(name, value);
+    }
+
+    bool HasParam(string name)
+    {
+        foreach (var p in animator.parameters)
+            if (p.name == name) return true;
+        return false;
     }
 }
